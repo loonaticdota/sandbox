@@ -140,25 +140,74 @@ class Controller
 
         [$encodedHeader, $encodedPayload, $encodedSignature] = $parts;
 
+        $decodedHeaderRaw = $this->base64UrlDecode($encodedHeader);
+        $decodedPayloadRaw = $this->base64UrlDecode($encodedPayload);
+        $decodedSignature = $this->base64UrlDecode($encodedSignature);
+
+        if ($decodedHeaderRaw === false || $decodedPayloadRaw === false || $decodedSignature === false) {
+            return null;
+        }
+
+        $header = json_decode($decodedHeaderRaw, true);
+        if (!is_array($header) || ($header['alg'] ?? null) !== 'HS256' || ($header['typ'] ?? null) !== 'JWT') {
+            return null;
+        }
+
         $secret = $GLOBALS['config']['secret_key'] ?? 'default-secret-key';
         $expectedSignature = hash_hmac('sha256', "{$encodedHeader}.{$encodedPayload}", $secret, true);
 
         // Timing-attack safe comparison
-        if (!hash_equals($expectedSignature, $this->base64UrlDecode($encodedSignature))) {
+        if (!hash_equals($expectedSignature, $decodedSignature)) {
             return null;
         }
 
-        $payload = json_decode($this->base64UrlDecode($encodedPayload), true);
+        $payload = json_decode($decodedPayloadRaw, true);
         if (!is_array($payload)) {
             return null;
         }
 
-        // Check expiration
-        if (isset($payload['exp']) && $payload['exp'] < time()) {
+        // Require valid expiration claim
+        if (!isset($payload['exp']) || !is_numeric($payload['exp']) || (int) $payload['exp'] < time()) {
             return null;
         }
 
         return $payload;
+    }
+
+    /**
+     * Store JWT token in an HttpOnly cookie
+     */
+    protected function setAuthCookie(string $token, int $expirySeconds = 3600): void
+    {
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || (int) ($_SERVER['SERVER_PORT'] ?? 0) === 443;
+
+        setcookie('jwt_token', $token, [
+            'expires'  => time() + $expirySeconds,
+            'path'     => '/',
+            'secure'   => $isHttps,
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+    }
+
+    /**
+     * Remove the JWT authentication cookie
+     */
+    protected function clearAuthCookie(): void
+    {
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || (int) ($_SERVER['SERVER_PORT'] ?? 0) === 443;
+
+        setcookie('jwt_token', '', [
+            'expires'  => time() - 3600,
+            'path'     => '/',
+            'secure'   => $isHttps,
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+
+        unset($_COOKIE['jwt_token']);
     }
 
     /**
@@ -190,6 +239,51 @@ class Controller
     protected function isAuthenticated(): bool
     {
         return $this->validateToken() !== null;
+    }
+
+    /**
+     * Get or generate a CSRF token for the active session
+     */
+    protected function csrfToken(): string
+    {
+        if (session_status() === PHP_SESSION_ACTIVE && empty($_SESSION['csrf_token'])) {
+            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+        }
+
+        return (string) ($_SESSION['csrf_token'] ?? '');
+    }
+
+    /**
+     * Verify a submitted CSRF token against the active session token
+     */
+    protected function verifyCsrfToken(string $submitted): bool
+    {
+        $sessionCsrf = (string) ($_SESSION['csrf_token'] ?? '');
+        return $sessionCsrf !== '' && hash_equals($sessionCsrf, $submitted);
+    }
+
+    /**
+     * Store a flash value in the session for the next request
+     */
+    protected function setFlash(string $key, mixed $value): void
+    {
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            $_SESSION['_flash'][$key] = $value;
+        }
+    }
+
+    /**
+     * Retrieve and remove a flash value from the session
+     */
+    protected function getFlash(string $key, mixed $default = null): mixed
+    {
+        if (session_status() !== PHP_SESSION_ACTIVE || !isset($_SESSION['_flash'][$key])) {
+            return $default;
+        }
+
+        $value = $_SESSION['_flash'][$key];
+        unset($_SESSION['_flash'][$key]);
+        return $value;
     }
 
     // =========================================================================
@@ -230,8 +324,8 @@ class Controller
         return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
     }
 
-    private function base64UrlDecode(string $data): string
+    private function base64UrlDecode(string $data): string|false
     {
-        return base64_decode(strtr($data, '-_', '+/'));
+        return base64_decode(strtr($data, '-_', '+/'), true);
     }
 }

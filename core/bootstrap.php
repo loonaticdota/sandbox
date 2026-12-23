@@ -13,7 +13,8 @@ if (file_exists(BASEPATH . '/vendor/autoload.php')) {
     require_once BASEPATH . '/vendor/autoload.php';
 }
 
-// 4. Load Core Task & Concurrency Utilities
+// 4. Load Core Database & Task Utilities
+require_once BASEPATH . '/core/database.php';
 require_once BASEPATH . '/core/task.php';
 
 // 5. Session Initialization (only for web requests)
